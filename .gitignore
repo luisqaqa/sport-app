@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+sport_app.db
+.streamlit/secrets.toml
