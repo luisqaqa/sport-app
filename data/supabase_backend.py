@@ -83,9 +83,19 @@ def get_signups_by_activity():
 def get_participant_ids():
     return [r["id"] for r in _get("participants", {"select": "id", "order": "id"})]
 
-def get_activity_log_rows():
-    rows = _get("activity_logs", {"select": "participant_id,log_date,minutes",
-                                  "order": "log_date,id"})
+def get_participant_id(email):
+    """Return the participant id for ``email``, or None if unknown."""
+    email = (email or "").strip().lower()
+    if not email:
+        return None
+    rows = _get("participants", {"email": f"eq.{email}", "select": "id"})
+    return rows[0]["id"] if rows else None
+
+def get_activity_log_rows(participant_id=None):
+    params = {"select": "participant_id,log_date,minutes", "order": "log_date,id"}
+    if participant_id is not None:
+        params["participant_id"] = f"eq.{participant_id}"
+    rows = _get("activity_logs", params)
     return [(r["participant_id"], r["log_date"], r["minutes"]) for r in rows]
 
 

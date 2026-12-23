@@ -166,14 +166,37 @@ def get_participant_ids(db_path=None):
     return [r["id"] for r in rows]
 
 
-def get_activity_log_rows(db_path=None):
-    """Raw log rows for analytics: (participant_id, log_date, minutes)."""
+def get_participant_id(email, db_path=None):
+    """Return the participant id for ``email``, or None if unknown."""
+    email = (email or "").strip().lower()
+    if not email:
+        return None
     init_db(db_path)
     with _connect(db_path) as conn:
-        rows = conn.execute(
-            "SELECT participant_id, log_date, minutes FROM activity_logs "
-            "ORDER BY log_date, id"
-        ).fetchall()
+        row = conn.execute(
+            "SELECT id FROM participants WHERE email = ?", (email,)
+        ).fetchone()
+    return None if row is None else row["id"]
+
+
+def get_activity_log_rows(db_path=None, participant_id=None):
+    """Raw log rows for analytics: (participant_id, log_date, minutes).
+
+    When ``participant_id`` is set, only that participant's rows are returned.
+    """
+    init_db(db_path)
+    with _connect(db_path) as conn:
+        if participant_id is None:
+            rows = conn.execute(
+                "SELECT participant_id, log_date, minutes FROM activity_logs "
+                "ORDER BY log_date, id"
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT participant_id, log_date, minutes FROM activity_logs "
+                "WHERE participant_id = ? ORDER BY log_date, id",
+                (participant_id,),
+            ).fetchall()
     return [(r["participant_id"], r["log_date"], r["minutes"]) for r in rows]
 
 

@@ -52,17 +52,27 @@ def verify_receipt(receipt, public_key):
     except Exception:
         return False
 
-def mm_points(receipt, claimed_ids, daily_total=0.0):
-    """0.5 point per hour, daily cap 2, once per booking ID."""
-    if receipt["booking_id"] in claimed_ids:
-        return 0.0
-    return max(0.0, min(0.5 * receipt.get("hours", 1), 2.0 - daily_total))
+def mm_points(receipt, claimed_ids, role="participant", verified=False):
+    """MM Points for a booking receipt.
+
+    Same rule as the rest of MoveMate: participant 1 point, enabler or
+    leader 2 points per verified session. Unverified or duplicate
+    receipts earn 0. Callers must pass the result of signature
+    verification; this function does not assume the receipt is valid.
+    """
+    from utils.mm_points import points_from_receipt
+
+    booking_id = str((receipt or {}).get("booking_id") or "")
+    already_claimed = bool(booking_id) and booking_id in (claimed_ids or set())
+    return float(points_from_receipt(role, verified=verified, already_claimed=already_claimed))
 
 
-def check_in(receipt, student_id, checked_in):
-    """Each teammate checks in individually; points only after check-in."""
+def check_in(receipt, student_id, checked_in, public_key=None, role="participant"):
+    """Each teammate checks in individually; points only after a verified receipt."""
+    if not verify_receipt(receipt, public_key):
+        return 0.0, "receipt signature invalid"
     key = (receipt["booking_id"], student_id.strip().lower())
     if key in checked_in:
         return 0.0, "already checked in"
     checked_in.add(key)
-    return mm_points(receipt, set()), "checked in"
+    return mm_points(receipt, set(), role=role, verified=True), "checked in"
