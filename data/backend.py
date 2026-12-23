@@ -18,6 +18,7 @@ if _sb.enabled():
     get_leaderboard = _sb.get_leaderboard
     get_signups_by_activity = _sb.get_signups_by_activity
     get_participant_ids = _sb.get_participant_ids
+    get_participant_id = _sb.get_participant_id
     get_activity_log_rows = _sb.get_activity_log_rows
     list_activities = _sb.list_activities
     add_activity = _sb.add_activity
@@ -25,7 +26,7 @@ if _sb.enabled():
         return None
 else:
     from data.database import (  # noqa: F401
-        get_activity_log_rows, get_leaderboard, get_participant_ids,
-        add_activity, get_signups_by_activity, get_totals, init_db,
-        list_activities, log_activity, save_signup,
+        get_activity_log_rows, get_leaderboard, get_participant_id,
+        get_participant_ids, add_activity, get_signups_by_activity, get_totals,
+        init_db, list_activities, log_activity, save_signup,
     )

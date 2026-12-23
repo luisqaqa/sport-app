@@ -1,7 +1,10 @@
-# Sport Participation Assistant 運動參與提升助手
+# MoveMate 郁一郁 — Sport Participation Assistant
 
-A Cantonese-language Streamlit application designed to encourage sports
-participation among students in Hong Kong.
+**MoveMate** is the product name of this Cantonese-language Streamlit
+application. The GitHub repository is hosted as
+[`sport-app`](https://github.com/luisqaqa/sport-app); both names refer to
+the same project. The app is designed to encourage sports participation
+among students in Hong Kong.
 
 **Live demo:** https://luisqaqa-sport-app-app-8k8g8m.streamlit.app/
 
@@ -10,8 +13,8 @@ participation among students in Hong Kong.
 MoveMate works with the [University Virtual Booking System](https://github.com/luisqaqa/university-booking-system)
 ([live demo](https://university-booking-system.streamlit.app/)): the booking
 system creates an Ed25519-signed receipt with barcode/QR, the booker checks
-in, and MoveMate awards MM Points for the verified activity. The same
-receipt flow is also simulated inside this app.
+in, and MoveMate awards MM Points only after the receipt signature is
+verified. The same receipt flow is also simulated inside this app.
 
 
 ## Architecture
@@ -48,7 +51,14 @@ Live in the hosted demo:
   of distinct log days
 - Sports facility map (illustrative Hong Kong locations)
 - Rule-based, personalised fitness recommendations
-- Leaderboard calculated from recorded activity
+- Leaderboard calculated from recorded activity, with HTML-escaped names
+- Per-user exercise streak and monthly calendar (scoped to the active
+  participant, not aggregated across every user)
+- MM Points from a verified venue booking receipt: participant 1 point,
+  enabler or leader 2 points per session. A receipt must carry a valid
+  Ed25519 signature; unverified, tampered, or duplicate receipts earn
+  nothing. This is an in-app score for frequent sport, separate from any
+  official university points.
 
 Implemented in the backend and covered by tests, not yet exposed in the UI:
 
@@ -57,12 +67,6 @@ Implemented in the backend and covered by tests, not yet exposed in the UI:
   same activity cannot be recorded under two spellings)
 - Venue spot reservations: venue, date, time and capacity, with no
   double booking and a full slot closed to further reservations
-- MM Points from a verified venue booking receipt (for example a university
-  venue booking receipt): participant 1 point, enabler or leader 2 points
-  per session, because sport is frequent. A receipt reference is unique,
-  so the same receipt cannot be claimed twice, and unverified receipts
-  earn nothing. This is an in-app score for frequent sport, separate from
-  any official university points.
 
 Buttons present in the UI but not yet configured:
 
@@ -73,13 +77,14 @@ Buttons present in the UI but not yet configured:
   pending)
 
 Until login is configured, recording is manual: register, then log your
-own minutes.
+own minutes. After a successful sign-up or log, that email is treated as
+the active participant for the streak and calendar.
 
 ## Tech stack
 
 - Python, Streamlit, pandas
 - Supabase (PostgreSQL) via REST for the hosted demo; SQLite locally
-- pytest for unit tests (35 tests), GitHub Actions for CI
+- pytest for unit tests (62 tests), GitHub Actions for CI
 
 ## Installation
 
@@ -90,30 +95,42 @@ streamlit run app.py
 
 To use Supabase instead of local SQLite, set `SUPABASE_URL` and
 `SUPABASE_KEY` in the environment or in Streamlit secrets, and create the
-tables with `supabase_schema.sql`.
+tables with `supabase_schema.sql`. That schema enables Row-Level Security
+and least-privilege policies for the publishable/anon key.
 
 ## Project structure
 
 ```text
-sport-app/
-├── app.py                    # Streamlit UI
-├── conftest.py               # test import path setup
-├── supabase_schema.sql       # PostgreSQL schema for the hosted demo
+sport-app/                      # repository name; product name is MoveMate
+├── app.py                      # Streamlit UI
+├── conftest.py                 # test import path setup
+├── supabase_schema.sql         # PostgreSQL schema, RLS, and policies
 ├── data/
-│   ├── backend.py            # selects Supabase or SQLite
-│   ├── supabase_backend.py   # Supabase REST backend
-│   ├── database.py           # SQLite persistence
-│   └── activities.py         # common / joint activity classification
+│   ├── backend.py              # selects Supabase or SQLite
+│   ├── supabase_backend.py     # Supabase REST backend
+│   ├── database.py             # SQLite persistence
+│   └── activities.py           # common / joint activity classification
 ├── utils/
-│   ├── validation.py         # sign-up input validation
-│   ├── analytics.py          # weekly trend, return rate, segments
-│   ├── mm_points.py          # MM Points and booking-receipt rules
-│   ├── venue_spots.py        # venue spot capacity rules
-│   ├── google_health.py      # Google Health OAuth helpers
-│   └── recommendations.py    # rule-based fitness advice
-├── tests/                    # pytest unit tests
-└── .github/workflows/        # CI: run tests on push / pull request
+│   ├── analytics.py            # weekly trend, return rate, segments
+│   ├── email_verify.py         # school-email checks and login-link helpers
+│   ├── exercise_calendar.py    # monthly activity calendar grid
+│   ├── google_health.py        # Google Health OAuth helpers
+│   ├── html_safety.py          # HTML escaping for leaderboard and labels
+│   ├── matching.py             # sport-buddy match scoring
+│   ├── mm_points.py            # MM Points and booking-receipt rules
+│   ├── receipts.py             # signature verification before awarding points
+│   ├── recommendations.py      # rule-based fitness advice
+│   ├── streaks.py              # consecutive-day exercise streaks
+│   ├── user_scope.py           # keep streak/calendar rows on one participant
+│   ├── validation.py           # sign-up input validation
+│   ├── venue_spots.py          # venue spot capacity rules
+│   └── virtual_booking.py      # in-app signed booking-receipt simulation
+├── tests/                      # pytest unit tests
+└── .github/workflows/          # CI: run tests on push / pull request
 ```
+
+This repository does not include screenshot image files. UI screenshots
+are omitted rather than linked to missing paths.
 
 ## Database design
 
@@ -127,6 +144,11 @@ sport-app/
 | spot_reservations | id, spot_id, participant_id, created_at, unique per spot + participant |
 | booking_receipts | id, receipt_ref (unique), participant_id, activity_id, venue, booking_date, role, mm_points, verified, created_at |
 
+Row-Level Security is enabled on every table. The publishable/anon key
+can read the public catalog and demo records and can insert sign-ups,
+logs, and unverified receipts; it cannot update or delete catalog rows
+or mark a receipt as verified.
+
 Charts and the leaderboard are generated from these records; when no
 records exist the app shows an empty state instead of sample statistics.
 Any dataset used for design work is synthetic and labelled as such.
@@ -138,14 +160,17 @@ pip install pytest
 pytest
 ```
 
+The suite currently contains 62 tests.
+
 ## Known limitations
 
 - Login and activity-sync integrations are not configured yet (see
   above); identity is not verified, so records are self-reported.
-- Before collecting real student data at scale, verified identity and
-  row-level security policies are required; the current deployment is a
-  portfolio demo, not an official university system, and its MM Points
-  are in-app demo points, not official university points.
+- The current deployment is a portfolio demo, not an official university
+  system, and its MM Points are in-app demo points, not official
+  university points. RLS is enabled for the hosted schema, but a
+  production launch would still need verified identity so each user can
+  read only their own rows.
 - Facility locations are illustrative examples, not a verified directory.
 - Fitness recommendations are transparent rules, not a medical assessment.
 
@@ -158,3 +183,10 @@ pytest
 
 All figures are computed from stored records.
 
+## MM Points
+
+- Participant: 1 point per verified session
+- Enabler or leader: 2 points per verified session
+- Unverified, tampered, or already claimed receipts: 0 points
+
+The UI copy, `utils/mm_points.py`, and this README use the same rule.

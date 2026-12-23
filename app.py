@@ -11,6 +11,7 @@ import streamlit as st
 from data.backend import (
     get_activity_log_rows,
     get_leaderboard,
+    get_participant_id,
     get_participant_ids,
     get_signups_by_activity,
     get_totals,
@@ -21,13 +22,36 @@ from data.backend import (
 from utils.analytics import participation_summary
 from utils.google_health import build_auth_url, exchange_code, exercise_minutes, fetch_exercises
 from utils.exercise_calendar import month_grid
-from utils.email_verify import is_school_email, send_login_link, verify_code
+from utils.email_verify import send_login_link
+from utils.html_safety import escape_html, leaderboard_html
 from utils.matching import rank_matches
-from utils.mm_points import points_from_receipt
-from utils.virtual_booking import VirtualBookingSystem, verify_receipt, mm_points as receipt_points, FACILITIES as BOOKING_FACILITIES, check_in
+from utils.receipts import award_points_for_signed_receipt
+from utils.user_scope import log_dates_for_participant
+from utils.virtual_booking import VirtualBookingSystem, FACILITIES as BOOKING_FACILITIES
 from utils.recommendations import generate_fitness_advice
 from utils.streaks import streaks, streak_message
 from utils.validation import ACTIVITIES, validate_signup
+
+
+def _remember_active_email(email):
+    email = (email or "").strip().lower()
+    if email:
+        st.session_state["active_email"] = email
+
+
+def _active_participant_id():
+    email = st.session_state.get("active_email")
+    if not email:
+        try:
+            if st.user.is_logged_in:
+                email = st.user.get("email")
+        except Exception:
+            email = None
+    return get_participant_id(email) if email else None
+
+
+def _active_user_log_dates():
+    return log_dates_for_participant(get_activity_log_rows(), _active_participant_id())
 
 FACILITIES = pd.DataFrame(
     [
@@ -134,7 +158,7 @@ if not _entered:
 
 
 
-    _mascot_dates = [row[1] for row in get_activity_log_rows() if len(row) > 1]
+    _mascot_dates = _active_user_log_dates()
     _mascot_streak, _ = streaks(_mascot_dates)
     st.markdown(
     f"""
@@ -291,6 +315,7 @@ with left:
                 for e in errors:
                     st.error(e)
             elif save_signup(name, email, activity):
+                _remember_active_email(email)
                 st.success(f"多謝 {name.strip()}！成功報名參加 **{activity}** 🎉")
                 st.rerun()
             else:
@@ -306,6 +331,7 @@ with right:
         minutes = st.number_input("運動分鐘數", min_value=1, max_value=1440, value=30)
         if st.form_submit_button("記錄運動"):
             if log_activity(log_email, log_activity_name, minutes):
+                _remember_active_email(log_email)
                 st.success(f"已記錄 {minutes} 分鐘嘅{log_activity_name}！")
                 st.rerun()
             else:
@@ -329,17 +355,10 @@ with right:
                 unsafe_allow_html=True)
     leaderboard = get_leaderboard()
     if leaderboard:
-        medals = ["🥇", "🥈", "🥉"]
-        rows = "".join(
-            f'<div class="rank-row"><span><span class="medal">'
-            f'{medals[i] if i < 3 else i + 1}</span>{member}</span>'
-            f'<b>{total} 分鐘</b></div>'
-            for i, (member, total) in enumerate(leaderboard)
-        )
-        st.markdown(f'<div class="panel">{rows}</div>', unsafe_allow_html=True)
+        st.markdown(leaderboard_html(leaderboard), unsafe_allow_html=True)
     else:
         st.info("暫時未有運動記錄，記錄咗運動就會出現喺排行榜。")
-    log_dates = [row[1] for row in get_activity_log_rows() if len(row) > 2]
+    log_dates = _active_user_log_dates()
     current_streak, longest_streak = streaks(log_dates)
     st.markdown(
         f'<div class="panel"><b>{streak_message(current_streak)}</b>'
@@ -413,7 +432,7 @@ st.markdown('<div class="section"><h2>🗓️ 運動日曆</h2>'
             unsafe_allow_html=True)
 from datetime import date as _date
 _today = _date.today()
-_cal_dates = [row[1] for row in get_activity_log_rows() if len(row) > 1]
+_cal_dates = _active_user_log_dates()
 _grid = month_grid(_today.year, _today.month, _cal_dates)
 _header = "".join(f'<div style="text-align:center;font-weight:900">{d}</div>' for d in ["一","二","三","四","五","六","日"])
 _cells = ""
@@ -432,8 +451,12 @@ st.markdown(
 )
 
 
+if "vbs" not in st.session_state:
+    st.session_state["vbs"] = VirtualBookingSystem()
+vbs = st.session_state["vbs"]
+
 st.markdown('<div class="section"><h2>🧾 訂場收據換 MM Point</h2>'
-            '<div class="sub">入訂場收據資料，核實後計分 · 每小時0.5分，每日最多2分</div></div>',
+            '<div class="sub">核實簽名收據後計分 · 參加者 1 分，協助或帶領 2 分 · 未核實或重複收據 0 分</div></div>',
             unsafe_allow_html=True)
 with st.form("receipt_form"):
     receipt_id = st.text_input("Booking ID", placeholder="例如 12345678")
@@ -445,26 +468,36 @@ with st.form("receipt_form"):
     receipt_submit = st.form_submit_button("提交收據")
 if receipt_submit:
     claimed = st.session_state.setdefault("claimed_receipts", set())
-    if not receipt_id.strip().isdigit() or not receipt_user.strip():
+    booking_id = receipt_id.strip()
+    if not booking_id.isdigit() or not receipt_user.strip():
         st.warning("請入正確 Booking ID 同 User ID")
-    elif receipt_id.strip() in claimed:
+    elif booking_id in claimed:
         st.warning("呢張收據已經計過分，唔可以重複")
     else:
-        claimed.add(receipt_id.strip())
-        pts = points_from_receipt(receipt_role, verified=True)
-        team = [t.strip() for t in teammates.split(",") if t.strip()]
-        st.success(f"收據已記錄：{receipt_facility or '場地'}，加 {pts} MM Point 🎉"
-                   + (f"；{len(team)} 位同學一齊計分" if team else "")
-                   + "。MM Point 15–25 分可換小禮物")
+        receipt = vbs.receipts.get(booking_id)
+        public_key = vbs.public_key
+        pts, verified = award_points_for_signed_receipt(
+            receipt,
+            public_key,
+            role=receipt_role,
+            claimed_ids=claimed,
+            expected_user_id=receipt_user,
+        )
+        if not verified:
+            st.error("收據簽名未能核實。請先用下面嘅虛擬訂場系統產生已簽名收據，再提交同一個 Booking ID 同 User ID。")
+        else:
+            claimed.add(booking_id)
+            team = [t.strip() for t in teammates.split(",") if t.strip()]
+            facility_label = receipt_facility or (receipt or {}).get("facility") or "場地"
+            st.success(f"收據已記錄：{facility_label}，加 {pts} MM Point 🎉"
+                       + (f"；{len(team)} 位同學一齊計分" if team else "")
+                       + "。MM Point 15–25 分可換小禮物")
 
 
 st.markdown('<div class="section"><h2>🏟️ 虛擬訂場系統（模擬）</h2>'
             '<div class="sub">模擬訂場 → 簽名收據 → 每人自己簽到 → 換 MM Point（示範，非官方）</div></div>',
             unsafe_allow_html=True)
 st.caption("獨立訂場系統：https://university-booking-system.streamlit.app/")
-if "vbs" not in st.session_state:
-    st.session_state["vbs"] = VirtualBookingSystem()
-vbs = st.session_state["vbs"]
 with st.form("virtual_booking"):
     vb_user = st.text_input("User ID", placeholder="例如 user001")
     vb_facility = st.selectbox("Facility Name", BOOKING_FACILITIES)
@@ -472,12 +505,16 @@ with st.form("virtual_booking"):
     vb_submit = st.form_submit_button("訂場並生成收據")
 if vb_submit:
     receipt = vbs.book(vb_user.strip(), "", vb_facility, hours=int(vb_hours))
-    ok = verify_receipt(receipt, vbs.public_key)
-    claimed = st.session_state.setdefault("claimed_receipts", set())
-    pts = receipt_points(receipt, claimed)
-    claimed.add(receipt["booking_id"])
+    _pts, ok = award_points_for_signed_receipt(
+        receipt,
+        vbs.public_key,
+        role="participant",
+        claimed_ids=set(),
+        expected_user_id=vb_user,
+    )
     st.success(f"Booking ID {receipt['booking_id']} · {receipt['facility']} · "
-               f"條碼 {receipt['barcode']} · 簽名核實 {'✅' if ok else '❌'} · 加 {pts} MM Point")
+               f"條碼 {receipt['barcode']} · 簽名核實 {'✅' if ok else '❌'} · "
+               "請用上面表格提交呢張已簽名收據先會計 MM Point")
 
 
 st.markdown('<div class="section"><h2>💛 大專運動交友</h2>'
@@ -503,9 +540,9 @@ if buddy_submit and buddy_name.strip() and buddy_sports:
         for buddy, score in matches:
             shared = "、".join(set(buddy_sports) & set(buddy["sports"]))
             st.markdown(
-                f'<div class="panel"><b>{buddy["name"]}</b> · {buddy["university"]}'
-                f'<div class="sub">共同運動：{shared} · 水平 {buddy["level"]}/10</div>'
-                f'<b>配對度 {score}%</b></div>',
+                f'<div class="panel"><b>{escape_html(buddy["name"])}</b> · {escape_html(buddy["university"])}'
+                f'<div class="sub">共同運動：{escape_html(shared)} · 水平 {escape_html(buddy["level"])}/10</div>'
+                f'<b>配對度 {escape_html(score)}%</b></div>',
                 unsafe_allow_html=True,
             )
             st.write("")
@@ -515,7 +552,7 @@ if buddy_submit and buddy_name.strip() and buddy_sports:
 
 
 st.markdown(
-    '<div class="foot">Sport Participation Assistant · Built with Python & Streamlit · '
+    '<div class="foot">MoveMate · Sport Participation Assistant · Built with Python & Streamlit · '
     '</div>',
     unsafe_allow_html=True,
 )
